@@ -1,0 +1,21 @@
+name: Mirror Repository
+
+on:
+  push:
+
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Mirror to destination
+        uses: yesolutions/mirror-action@master
+        with:
+          REMOTE: 'ssh://git@85.89.167.62:2222/r4v/All-in.git'
+          GIT_SSH_PRIVATE_KEY: ${{ secrets.GIT_SSH_PRIVATE_KEY }}
+          GIT_SSH_NO_VERIFY_HOST: "true"
