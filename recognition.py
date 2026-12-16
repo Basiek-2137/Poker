@@ -3,11 +3,14 @@ import sys
 import cv2
 import numpy as np
 
-from detector import CardDetector
-from table import PLAYERS, ZoneExtractor, find_chips
+from detector import detect_cards
+from table import PLAYERS, extract_cards, find_chips, find_table, green_mask
 
-extractor = ZoneExtractor()
-detector = CardDetector()
+FRAME_STEP = 3
+BRIGHTNESS_CHANGE = 25
+MOTION_LIMIT = 180
+CHANGE_LIMIT = 60
+OBSTACLE_MASK = np.ones((41, 41), np.uint8)
 
 
 def table_preview(table):
@@ -15,65 +18,78 @@ def table_preview(table):
         return None
 
     small = cv2.resize(table, (200, 300), interpolation=cv2.INTER_AREA)
-    small[:35] = small[265:] = small[:, 168:] = small[:78, :50] = 0
-
-    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-    skin = cv2.inRange(hsv, (0, 44, 75), (22, 160, 215))
-    hand = cv2.erode(skin, np.ones((12, 12), np.uint8))
-    if cv2.countNonZero(hand) > 0:
+    # Krawędzie to zapasy graczy, a w lewym górnym rogu leży talia.
+    play_area = small[35:265, :168]
+    # Karta ma tu ok. 20 px szerokości. Po erozji zostaje tylko większa przeszkoda.
+    covered = 255 - green_mask(play_area)
+    covered[:43, :50] = 0
+    if np.any(cv2.erode(covered, OBSTACLE_MASK, borderValue=0)):
         return None
-    return cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+
+    preview = cv2.cvtColor(play_area, cv2.COLOR_BGR2GRAY)
+    preview[:43, :50] = 0
+    return preview
+
+
+def changed_pixels(first, second):
+    return np.count_nonzero(cv2.absdiff(first, second) > BRIGHTNESS_CHANGE)
 
 
 def is_key_frame(current, previous, last_read):
     if current is None or previous is None:
         return False
-    if np.count_nonzero(cv2.absdiff(current, previous) > 25) > 180:
+    if changed_pixels(current, previous) > MOTION_LIMIT:
         return False
-    return last_read is None or np.count_nonzero(cv2.absdiff(current, last_read) > 25) > 60
+    return last_read is None or changed_pixels(current, last_read) > CHANGE_LIMIT
 
 
-def read_table(table, roles):
-    zones = extractor.extract_cards(table)["cards"]
-    cards = detector.detect_zones(zones)
+def read_table(table, roles=None):
+    cards = {}
+    for zone, crops in extract_cards(table).items():
+        cards[zone] = []
+        for crop in crops:
+            cards[zone].extend(detect_cards(crop))
+
     chips, roles = find_chips(table, roles)
-
-    def labels(zone):
-        return [card.rank + card.suit[0].upper() if card.known else "?" for card in cards[zone]]
-
     players = {}
     for player in PLAYERS:
         players[player] = {
-            "cards": labels(player),
+            "cards": cards[player],
             "chips": chips[player],
             "bet": sum(chips[player]),
         }
-    return {"community_cards": labels("community"), "players": players, "roles": roles}
+    return {"community_cards": cards["community"], "players": players, "roles": roles}
 
 
 def analyze_frame(frame, roles=None):
-    table = extractor.findTable(frame)
+    table = find_table(frame)
     if table_preview(table) is None:
         return None
     return read_table(table, roles)
 
 
 def read_frames(video):
-    previous = last_read = last_result = roles = None
+    previous = None
+    last_read = None
+    last_result = None
+    roles = None
     frame_number = 0
+
     while True:
         ok, frame = video.read()
         if not ok:
             break
 
         result = None
-        if frame_number % 3 == 0:
-            table = extractor.findTable(frame)
+        if frame_number % FRAME_STEP == 0:
+            table = find_table(frame)
             current = table_preview(table)
             if is_key_frame(current, previous, last_read):
                 result = read_table(table, roles)
                 if len(set(result["roles"].values())) == 3:
                     roles = result["roles"]
+
+                # Po zmianie odczytu analizujemy jeszcze jedną stabilną klatkę na potwierdzenie.
                 last_read = current if result == last_result else None
                 last_result = result
             previous = current
