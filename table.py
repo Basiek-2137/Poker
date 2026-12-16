@@ -1,26 +1,101 @@
 import cv2
 import numpy as np
 
-LOWER_GREEN = np.array([35, 40, 30])
-UPPER_GREEN = np.array([90, 255, 255])
+LOWER_GREEN = np.array([37, 65, 20])
+UPPER_GREEN = np.array([98, 255, 255])
 
 LOWER_WHITE = np.array([0, 0, 155])
 UPPER_WHITE = np.array([180, 70, 255])
 
 
+PLAYERS = ("player_one", "player_two", "player_three")
+
+
+def chip_value(hue, saturation, brightness):
+    if (hue <= 13 or hue > 165) and saturation > 90:
+        return 10
+    if saturation < 40 and brightness >= 135 and hue < 94:
+        return 5
+    if 20 <= hue < 83 and saturation > 48:
+        return 20
+    if 94 <= hue < 125 and saturation > 12 and brightness > 87:
+        return 50
+    if brightness >= 190 and saturation < 85:
+        return 5
+    return 100
+
+
+def find_chips(table, roles=None):
+    if not roles or len(set(roles.values())) != 3:
+        roles = None
+    small = cv2.resize(table, (400, 600), interpolation=cv2.INTER_AREA)
+    hsv = cv2.cvtColor(cv2.GaussianBlur(small, (3, 3), 0), cv2.COLOR_BGR2HSV)
+    saturation = int(np.median(hsv[::6, ::6, 1]) * 0.65)
+    felt = cv2.inRange(hsv, (45, saturation, 17), (96, 255, 255))
+
+    distance = cv2.distanceTransform(255 - felt, cv2.DIST_L2, 5)
+    local_max = cv2.dilate(distance, np.ones((13, 13), np.uint8))
+    peaks = (distance == local_max) & (distance > 8) & (distance < 21)
+    centers = cv2.connectedComponentsWithStats(peaks.astype(np.uint8))[3][1:]
+
+    chips = {player: [] for player in PLAYERS}
+    markers = {}
+    white_markers = set()
+    accepted = []
+    centers = centers.round().astype(int)
+    for x, y in sorted(centers, key=lambda p: distance[p[1], p[0]], reverse=True):
+        if not (10 < x < 390 and 12 < y < 588):
+            continue
+        on_edge = y < 70 or y > 535 or x > 335
+        if roles and on_edge:
+            continue
+        if any((x - a)**2 + (y - b)**2 < 18**2 for a, b in accepted):
+            continue
+        accepted.append((x, y))
+        radius = round(distance[y, x])
+        hue, sat, value = np.median(hsv[y-6:y+7, x-6:x+7], axis=(0, 1))
+
+        if on_edge and radius >= 14:
+            if y < 70:
+                player = PLAYERS[0]
+            elif y > 535:
+                player = PLAYERS[2]
+            else:
+                player = PLAYERS[1]
+            if 125 <= hue < 174 and sat > 28:
+                markers[player] = "small_blind"
+            elif 14 <= hue <= 28 and sat > 120:
+                markers[player] = "big_blind"
+            elif sat < 80 and value > 150:
+                white_markers.add(player)
+
+        if not (115 < x < 288 and 95 < y < 452 and radius <= 16):
+            continue
+        if y < 202:
+            player = PLAYERS[0]
+        elif y > 357:
+            player = PLAYERS[2]
+        elif x >= 195:
+            player = PLAYERS[1]
+        else:
+            continue
+        chips[player].append(chip_value(hue, sat, value))
+
+    if len(markers) == 2 and set(markers.values()) == {"small_blind", "big_blind"}:
+        for player in white_markers - markers.keys():
+            markers[player] = "dealer"
+    for values in chips.values():
+        values.sort()
+    return chips, roles or markers
+
+
 class ZoneExtractor:
-    """
-    Klasa odpowiadajaca za wyciecie z obrazu poszczegolnych miejsc zainteresowania.
-    Zwraca Liste o kluczach: community, player_top, playter_right, player_bottom.
-    """
-
-    def __init__(self):
-        pass
-
     def get_green_mask(self, image):
         image_hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
-        mask = cv2.inRange(image_hsv, LOWER_GREEN, UPPER_GREEN)
-        return cv2.morphologyEx(mask, cv2.MORPH_CLOSE, np.ones((7, 7), np.uint8))
+        lower = LOWER_GREEN.copy()
+        if np.median(image_hsv[::12, ::12, 1]) > 160:
+            lower[1] = 100
+        return cv2.inRange(image_hsv, lower, UPPER_GREEN)
 
     def findTable(self, image):
         """
@@ -28,19 +103,32 @@ class ZoneExtractor:
         Poprzez progowanie obrazu na podstawie koloru zielonego.
         Zwraca sama plansze.
         """
-        clean_mask = self.get_green_mask(image)
+        if image.shape[1] > image.shape[0]:
+            image = cv2.rotate(image, cv2.ROTATE_90_CLOCKWISE)
 
-        ys, xs = np.where(clean_mask == 255)
-        y_min, y_max = np.percentile(ys, [4, 97]).astype(int)
-        x_min, x_max = np.percentile(xs, [4, 97]).astype(int)
-        table = image[y_min:y_max, x_min:x_max]
+        mask = self.get_green_mask(image)
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not contours:
+            return None
+        x, y, w, h = cv2.boundingRect(max(contours, key=cv2.contourArea))
+        if w * h < image.shape[0] * image.shape[1] * 0.25:
+            return None
+        mask = mask[y:y+h, x:x+w]
+        rows = np.flatnonzero(np.count_nonzero(mask, axis=1) > 0.28 * w)
+        cols = np.flatnonzero(np.count_nonzero(mask, axis=0) > 0.28 * h)
+        if not len(rows) or not len(cols):
+            return None
 
+        table = image[y + rows[0]:y + rows[-1] + 1, x + cols[0]:x + cols[-1] + 1]
+        height, width = table.shape[:2]
+        if not 1.15 * width < height < 1.9 * width:
+            return None
         return table
 
     def extract_cards(self, table):
         """
         Korzystajac z segmentacji obrazu otrzymujemy obiekty ktore pozniej na podstawie wspolrzednych przypisujemy do konkretnego gracza.
-        Aby rozdzielic polaczone karty stosujemy mediane do rozpoznania wielkosci dwoch kart oraz dzielimy je w zaleznosci od szerokosci.
+        Polaczone karty dzielimy wzdluz dluzszego boku na podstawie ich powierzchni.
         :param table: wycieta plansza gry
         :return zones: zwraca slownik z obrazami kart dla danego gracza.
         """
@@ -62,8 +150,6 @@ class ZoneExtractor:
         contours, _ = cv2.findContours(white_mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
         cv2.drawContours(white_mask, contours, -1, 255, thickness=cv2.FILLED)
 
-        cv2.imshow("table", white_mask)
-
         num_cards, _, card_stats, card_centroids = cv2.connectedComponentsWithStats(white_mask)
 
         candidates = []
@@ -76,11 +162,11 @@ class ZoneExtractor:
 
             candidates.append((x, y, bw, bh, area, cx, cy))
 
-        median_area = np.median([c[4] for c in candidates]) if candidates else 0
+        card_area = table_area * 0.01
 
-        for x, y, bw, bh, area, cx, cy in candidates:
-            if median_area > 0 and area > median_area * 1.6:
-                n = max(2, int(round(area / median_area)))
+        for x, y, bw, bh, area, cx, cy in sorted(candidates, key=lambda item: item[1]):
+            if area > card_area * 1.6:
+                n = round(area / card_area)
                 parts = []
                 if bh >= bw:
                     step = bh / n
@@ -103,7 +189,7 @@ class ZoneExtractor:
 
                 if cx < w * 0.30 and cy > h * 0.22:
                     result["cards"]["community"].append(crop)
-                elif w * 0.28 < cx < w * 0.72 and cy < h * 0.38:
+                elif w * 0.28 < cx < w * 0.72 and cy < h * 0.42:
                     result["cards"]["player_one"].append(crop)
                 elif cx > w * 0.58 and cy < h * 0.70:
                     result["cards"]["player_two"].append(crop)
@@ -157,7 +243,6 @@ class ZoneExtractor:
                 if 0 <= cy < h and 0 <= cx < w and not card_area_mask[cy, cx]:
                     found.append((cx, cy, r))
 
-        cv2.imshow("table", gray)
         circles = cv2.HoughCircles(gray, cv2.HOUGH_GRADIENT, dp=1.2,
                                    minDist=min_dist, param1=110, param2=9,
                                    minRadius=int(w * 0.028), maxRadius=int(w * 0.042))
@@ -195,15 +280,10 @@ class ZoneExtractor:
         return result
 
 
-zoneE = ZoneExtractor()
-
 if __name__ == '__main__':
+    extractor = ZoneExtractor()
     frame = cv2.imread('images/test_table_01.jpg')
-    table = zoneE.findTable(frame)
-   # zones = zoneE.extract_cards(table)
-    zones = zoneE.extract_tokens(table)
-    for zone_name, card_list in zones["tokens"].items():
-        for idx, card_img in enumerate(card_list):
-            cv2.imshow(f"{zone_name}_{idx}", card_img)
-    cv2.waitKey(0)
-    cv2.destroyAllWindows()
+    table = extractor.findTable(frame)
+    tokens = extractor.extract_tokens(table)["tokens"]
+    for player, crops in tokens.items():
+        print(f"{player} | liczba wycinków (Hough): {len(crops)}")
