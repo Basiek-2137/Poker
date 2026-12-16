@@ -1,7 +1,5 @@
-import json
-import shutil
-import tempfile
 from datetime import datetime
+import json
 from pathlib import Path
 
 import cv2
@@ -18,19 +16,16 @@ def normalize_stream_url(raw_url: str) -> str:
 
 
 def analyze_frame(frame, frame_index: int):
-    # Tutaj jest miejsce wlasnie na analize tej oto dostanej klatki.
     preview = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
     return preview
 
 
-def create_session_dirs():
+def create_session_dir():
     ARCHIVE_DIR.mkdir(parents=True, exist_ok=True)
     session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
     session_dir = ARCHIVE_DIR / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
-    temp_dir = Path(tempfile.mkdtemp(prefix="cam_wifi_"))
-    temp_video_path = temp_dir / f"{session_id}.mp4"
-    return session_id, session_dir, temp_video_path
+    return session_id, session_dir, session_dir / "recording.mp4"
 
 
 def create_writer(video_path: Path, fps: float, width: int, height: int):
@@ -83,10 +78,10 @@ def run_capture(raw_url: str, step: int = 5):
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     fps = cap.get(cv2.CAP_PROP_FPS)
 
-    session_id, session_dir, temp_video_path = create_session_dirs()
+    session_id, session_dir, video_path = create_session_dir()
     writer = None
     if width > 0 and height > 0:
-        writer = create_writer(temp_video_path, fps, width, height)
+        writer = create_writer(video_path, fps, width, height)
 
     frame_index = 0
     analyzed_count = 0
@@ -121,17 +116,12 @@ def run_capture(raw_url: str, step: int = 5):
 
     save_choice = input("Czy zapisac pelne wideo w archiwum? [t/N]: ").strip().lower()
     video_saved = save_choice in ("t", "tak", "y", "yes")
-    final_video_path = None
+    saved_video_path = None
 
-    if video_saved and temp_video_path.exists():
-        final_video_path = session_dir / "recording.mp4"
-        shutil.move(str(temp_video_path), str(final_video_path))
-    elif temp_video_path.exists():
-        temp_video_path.unlink()
-
-    temp_dir = temp_video_path.parent
-    if temp_dir.exists() and not any(temp_dir.iterdir()):
-        temp_dir.rmdir()
+    if video_saved and video_path.exists():
+        saved_video_path = str(video_path)
+    elif video_path.exists():
+        video_path.unlink()
 
     metadata = {
         "session_id": session_id,
@@ -140,7 +130,7 @@ def run_capture(raw_url: str, step: int = 5):
         "total_frames": frame_index,
         "analyzed_frames_count": analyzed_count,
         "video_saved": video_saved,
-        "video_path": str(final_video_path) if final_video_path else None,
+        "video_path": saved_video_path,
     }
     (session_dir / "session.json").write_text(
         json.dumps(metadata, indent=2, ensure_ascii=False),

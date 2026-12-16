@@ -1,0 +1,9 @@
+{
+  "session_id": "20261216_202101",
+  "stream_url": "http://192.168.100.70:8080/video",
+  "step": 5,
+  "total_frames": 414,
+  "analyzed_frames_count": 83,
+  "video_saved": true,
+  "video_path": "recordings\\20261216_202101\\recording.mp4"
+}
