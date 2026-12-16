@@ -27,29 +27,28 @@ from table import ZoneExtractor
 # znaczenia, wazny jest zbior kart danego obszaru.
 ZONE_CARDS = {
     "test_table_01": {
-        "community_cards": [("8", "hearts"), ("5", "diamonds"), ("5", "spades"),
+        "community": [("8", "hearts"), ("5", "diamonds"), ("5", "spades"),
                             ("7", "diamonds"), ("10", "spades")],
-        "player_one": [("4", "hearts"), ("K", "hearts")],
-        "player_two": [("8", "clubs"), ("9", "diamonds")],
+        "player_one": [("4", "hearts"), ("J", "hearts")],
+        "player_two": [("3", "clubs"), ("6", "diamonds")],
         "player_three": [("J", "spades"), ("K", "hearts")],
     },
     "test_table_02": {
-        "community_cards": [("2", "spades"), ("Q", "clubs"), ("4", "diamonds"),
+        "community": [("2", "spades"), ("Q", "clubs"), ("4", "diamonds"),
                             ("4", "clubs"), ("7", "spades")],
         "player_one": [("6", "spades"), ("6", "hearts")],
         "player_two": [("8", "spades"), ("J", "diamonds")],
         "player_three": [("10", "hearts"), ("9", "hearts")],
     },
     "test_table_03": {
-        "community_cards": [("7", "spades"), ("Q", "clubs"), ("3", "spades"),
+        "community": [("7", "spades"), ("Q", "clubs"), ("3", "spades"),
                             ("10", "spades"), ("7", "clubs")],
-        "player_one": [("4", "clubs"), ("Q", "hearts")],
-        "player_two": [("K", "hearts"), ("3", "hearts")],
+        "player_one": [("3", "clubs"), ("J", "hearts")],
+        "player_two": [("Q", "hearts"), ("3", "hearts")],
         "player_three": [("J", "clubs"), ("3", "diamonds")],
     },
 }
 
-SUIT_LABELS = {0: "hearts", 1: "spades", 2: "diamonds", 3: "clubs"}
 PASSES = 4
 MIN_FIT = 0.50
 
@@ -103,7 +102,7 @@ def collect_samples() -> list[dict]:
 
     for name, zones in ZONE_CARDS.items():
         table = extractor.findTable(cv2.imread(f"images/{name}.jpg"))
-        for zone, crops in extractor.extract(table).items():
+        for zone, crops in extractor.extract_cards(table)["cards"].items():
             pool = list(ZONE_CARDS[name].get(zone, []))
             # wycinki tego obszaru moga zawierac kilka kart (albo zetony)
             for crop in crops:
@@ -118,8 +117,13 @@ def collect_samples() -> list[dict]:
 
                     if det.is_court_card(card):
                         options = [c for c in pool if c[0] in ("J", "Q", "K")]
+                        if len(options) > 1:
+                            corner = card[:75, :25]
+                            red = cv2.subtract(corner[:, :, 2], corner[:, :, 1])
+                            suits = ("hearts", "diamonds") if np.count_nonzero(red > 65) > 50 else ("spades", "clubs")
+                            options = [c for c in options if c[1] in suits]
                     else:
-                        pips = str(len(det.ink_blobs(card)))
+                        pips = str(len(det.ink_blobs(card, min_area=300)))
                         options = [c for c in pool if c[0] == pips]
 
                     ranks = {c[0] for c in options}
@@ -203,17 +207,17 @@ def main() -> None:
                     (np.clip(medoid_glyph, 0, 1) * 255).astype(np.uint8))
         tiles.append((rank, medoid_glyph))
 
-    suit_glyphs = [
-        sample["variants"][sample["orientation"]][1] for sample in samples
-        if sample["usable"] and sample["variants"][sample["orientation"]][1] is not None
-    ]
-    suit_medoids, suit_groups = k_medoids(suit_glyphs, 4)
-    for index, medoid_glyph in enumerate(suit_medoids):
-        label = SUIT_LABELS.get(index, f"suit{index}")
+    for label in det.SUITS:
+        suit_glyphs = []
+        for sample in samples:
+            glyph = sample["variants"][sample["orientation"]][1]
+            if sample["usable"] and sample["suit"] == label and glyph is not None:
+                suit_glyphs.append(glyph)
+        medoid_glyph = medoid(suit_glyphs)
         cv2.imwrite(f"templates/suits/{label}.png",
                     (np.clip(medoid_glyph, 0, 1) * 255).astype(np.uint8))
         tiles.append((label, medoid_glyph))
-        print(f"kolor {label:9s}: {len(suit_groups[index])} probek (grupa {index})")
+        print(f"kolor {label:9s}: {len(suit_glyphs)} probek")
 
     for rank in det.RANKS:
         if rank not in rank_medoids:

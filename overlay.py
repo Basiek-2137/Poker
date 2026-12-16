@@ -10,6 +10,7 @@ RENDER_SCALE = 2
 PADDING_X = 16
 CARD_WIDTH, CARD_GAP = 34, 6
 CARD_SUITS = str.maketrans("HDCS", "♥♦♣♠")
+ROLE_LABELS = {"dealer": "D", "small_blind": "SB", "big_blind": "BB"}
 MESSAGE_STYLES = {
     "info": ("INFO", PANEL, MUTED),
     "action": ("RUCH", (29, 54, 33), (174, 229, 156)),
@@ -73,11 +74,11 @@ def draw_cards(draw, cards, x, y, count, hidden=""):
 
 def draw_players(draw, frame_size, players, winner):
     width, height = frame_size
-    panel_width, panel_height = 180, 56
-    side_y = height - 140
+    panel_width, panel_height = 202, 60
+    side_y = height - 146
     positions = {
         "player_one": (PADDING_X, side_y),
-        "player_two": ((width - panel_width) // 2, 12),
+        "player_two": ((width - panel_width) // 2, 6),
         "player_three": (width - panel_width - PADDING_X, side_y),
     }
 
@@ -85,9 +86,16 @@ def draw_players(draw, frame_size, players, winner):
         player = players[player_id]
         emphasis = GOLD if player_id == winner else TEXT
         draw_panel(draw, x, y, panel_width, panel_height)
-        draw_centered_text(draw, player["name"], (x + 50, y + 20), 13, MUTED)
-        draw_centered_text(draw, player["balance"], (x + 50, y + 44), 22, emphasis, bold=True)
-        draw_cards(draw, player["cards"], x + 94, y + 16, 2, hidden="?")
+        role = ROLE_LABELS.get(player["role"])
+        if role:
+            draw_panel(draw, x + 77, y + 7, 26, 17, GOLD, radius=5)
+            draw_centered_text(draw, role, (x + 90, y + 19), 10, PANEL, bold=True)
+        name_x = x + 42 if role else x + 58
+        draw_centered_text(draw, player["name"], (name_x, y + 20), 13, MUTED)
+        draw_centered_text(draw, player["balance"], (x + 58, y + 48), 22, emphasis, bold=True)
+        draw_cards(draw, player["cards"], x + 115, y + 8, 2, hidden="?")
+        amount = f"≈{player['bet']}" if player["uncertain"] else str(player["bet"])
+        draw_centered_text(draw, f"W grze {amount}", (x + 152, y + 50), 11, GOLD)
 
 
 def draw_table_info(draw, frame_size, pot, cards):
@@ -158,7 +166,9 @@ def draw_overlay(frame, state):
     winner = state.get("winner")
     highlight_winner(draw, frame_size, winner)
     draw_players(draw, frame_size, state["players"], winner)
-    draw_table_info(draw, frame_size, state["pot"], state["community_cards"])
+    uncertain = any(player["uncertain"] for player in state["players"].values())
+    pot = f"≈{state['pot']}" if uncertain else state["pot"]
+    draw_table_info(draw, frame_size, pot, state["community_cards"])
     draw_message(draw, width, state.get("message"))
     if winner in state["players"]:
         draw_winner(draw, frame_size, state["players"][winner]["name"], state.get("winner_details"))
