@@ -1,6 +1,6 @@
 """Rozpoznawanie kart na wycinkach zwracanych przez table.ZoneExtractor.
 
-ZoneExtractor.extract() zwraca liste wycinkow dla kazdego miejsca przy stole.
+ZoneExtractor.extract_cards() zwraca liste wycinkow dla kazdego miejsca przy stole.
 Wycinki nie sa pojedynczymi kartami: czasami dwie karty albo karta i zeton
 sa zlepione w jedna skladowa. CardDetector:
 
@@ -9,8 +9,7 @@ sa zlepione w jedna skladowa. CardDetector:
 2. rozdziela zlepione obiekty (erozja + rozrost nasion, pozniej rekurencyjnie),
 3. zostawia tylko obiekty o ksztalcie karty (prostokat o proporcjach karty),
 4. prostuje perspektywe karty do stalego rozmiaru,
-5. czyta indeks z lewego gornego rogu (ranga nad kolorem) i porownuje go
-   ze wzorcami z katalogu templates/.
+5. liczy oczka i porownuje symbole oraz indeksy figur ze wzorcami z templates/.
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ INK_MAX_GREY = 170
 # karta wypelnia swoj prostokat; zeton jest okragly (extent ~0.78)
 CARD_ASPECT_MIN = 0.58
 CARD_ASPECT_MAX = 0.85
-CARD_EXTENT_MIN = 0.90
+CARD_EXTENT_MIN = 0.87
 CARD_AREA_MIN = 900
 
 # indeks karty: znaki leza w lewej kolumnie, ranga nad kolorem
@@ -73,12 +72,12 @@ class Card:
 # segmentacja wycinka
 # --------------------------------------------------------------------------- #
 
-def paper_mask(image: np.ndarray) -> np.ndarray:
+def paper_mask(image: np.ndarray, min_value=PAPER_VALUE_MIN) -> np.ndarray:
     """Maska jasnych, malo nasyconych pikseli - taka powierzchnie ma karta."""
     hsv = cv2.cvtColor(image, cv2.COLOR_BGR2HSV)
     return cv2.inRange(
         hsv,
-        np.array([0, 0, PAPER_VALUE_MIN]),
+        np.array([0, 0, min_value]),
         np.array([180, PAPER_SATURATION_MAX, 255]),
     )
 
@@ -187,9 +186,9 @@ def card_parts(component: np.ndarray, min_area: float, depth: int = 0) -> list[n
     return cards
 
 
-def candidate_quads(crop: np.ndarray) -> list[np.ndarray]:
+def candidate_quads(crop: np.ndarray, min_value=PAPER_VALUE_MIN) -> list[np.ndarray]:
     """Znajduje czworokaty kart w wycinku; kolejnosc czytania: od gory, od lewej."""
-    mask = paper_mask(crop)
+    mask = paper_mask(crop, min_value)
     height, width = mask.shape
     min_area = max(CARD_AREA_MIN, 0.002 * height * width)
 
@@ -335,18 +334,6 @@ def is_court_card(card: np.ndarray) -> bool:
     return bool(blobs) and blobs[0] > 0.045 * CARD_W * CARD_H
 
 
-def rank_from_pips(card: np.ndarray) -> str | None:
-    """Ranga z liczby oczek - awaryjnie, gdy wzorzec rangi nie pasuje."""
-    blobs = ink_blobs(card)
-    if not blobs or blobs[0] > 0.045 * CARD_W * CARD_H:
-        return None
-    if len(blobs) == 1:
-        return "A" if blobs[0] > 0.015 * CARD_W * CARD_H else None
-    if 2 <= len(blobs) <= 10:
-        return str(len(blobs))
-    return None
-
-
 def _match(glyph: np.ndarray | None, templates: dict[str, np.ndarray]) -> tuple[str, float]:
     if glyph is None or not templates:
         return UNKNOWN, -2.0
@@ -383,7 +370,7 @@ class CardDetector:
     def __init__(self, template_dir: str = "templates", min_score: float = 0.45):
         self.min_score = min_score
         self._rank_templates = _load_templates(
-            os.path.join(template_dir, "ranks"), RANKS
+            os.path.join(template_dir, "ranks"), ("J", "Q", "K")
         )
         self._suit_templates = _load_templates(
             os.path.join(template_dir, "suits"), SUITS
@@ -396,36 +383,70 @@ class CardDetector:
 
     def detect(self, crop: np.ndarray) -> list[Card]:
         """Zwraca liste kart znalezionych w jednym wycinku."""
-        return [self.read_card(warp_card(crop, quad)) for quad in candidate_quads(crop)]
+        quads = candidate_quads(crop)
+        if not quads:
+            quads = candidate_quads(crop, min_value=185)
+        return [self.read_card(warp_card(crop, quad)) for quad in quads]
 
     def detect_zones(self, zones: dict[str, list[np.ndarray]]) -> dict[str, list[Card]]:
-        """To samo co detect(), ale dla calego slownika zwracanego przez extract()."""
+        """Rozpoznaje karty we wszystkich strefach."""
         return {
             zone: [card for crop in crops for card in self.detect(crop)]
             for zone, crops in zones.items()
         }
 
     def read_card(self, card: np.ndarray) -> Card:
-        """Rozpoznaje ranga i kolor na obrazie pojedynczej, wyprostowanej karty."""
-        best = Card(UNKNOWN, UNKNOWN, -2.0)
+        green = card[:, :, 1]
+        _, ink = cv2.threshold(green, 0, 255, cv2.THRESH_BINARY_INV | cv2.THRESH_OTSU)
+        ink[:10, :] = ink[-10:, :] = 0
+        ink[:, :10] = ink[:, -10:] = 0
+        ink[:100, :40] = ink[-100:, -40:] = 0
 
-        # karta moze lezec obrotem o 180 stopni - probujemy oba ulozenia
+        stats = cv2.connectedComponentsWithStats(ink)[2][1:]
+        symbols = [s for s in stats if s[4] > 290 and s[2] > 12 and s[3] > 15]
+        if not symbols:
+            return Card(UNKNOWN, UNKNOWN)
+
+        x, y, w, h, area = max(symbols, key=lambda s: s[4])
+        if area > 4800 and w < 150 and h < 155 and y > 40 and len(symbols) <= 4:
+            return Card("A", "spades")
+
+        single = [s for s in symbols if s[2] < 65 and s[3] < 70]
+        suit, score = UNKNOWN, 0
+        if single:
+            x, y, w, h, _ = max(single, key=lambda s: s[4])
+            glyph = cv2.resize(ink[y:y+h, x:x+w], (GLYPH_SIZE, GLYPH_SIZE))
+            glyph = glyph.astype(np.float32) / 255
+            matches = [_match(glyph, self._suit_templates),
+                       _match(cv2.flip(glyph, -1), self._suit_templates)]
+            suit, score = max(matches, key=lambda match: match[1])
+
+        if area < 4800 and score >= 0.63:
+            count = len(symbols)
+            if len(single) != count:
+                split = cv2.erode(ink, np.ones((11, 11), np.uint8))
+                stats = cv2.connectedComponentsWithStats(split)[2][1:]
+                count = np.count_nonzero(stats[:, 4] > 130)
+            if 1 <= count <= 10:
+                rank = "A" if count == 1 else str(count)
+                return Card(rank, suit, score)
+
+        return self.read_face(card, suit, score)
+
+    def read_face(self, card, suit, suit_score):
+        rank, rank_score = UNKNOWN, 0
         for variant in (card, cv2.rotate(card, cv2.ROTATE_180)):
             rank_glyph, suit_glyph = index_glyphs(variant)
-            rank, rank_score = _match(rank_glyph, self._rank_templates)
-            suit, suit_score = _match(suit_glyph, self._suit_templates)
-            score = rank_score + suit_score
-            if score > best.score:
-                best = Card(rank, suit, score)
+            name, score = _match(rank_glyph, self._rank_templates)
+            if score > rank_score:
+                rank, rank_score = name, score
+            name, score = _match(suit_glyph, self._suit_templates)
+            if score > suit_score:
+                suit, suit_score = name, score
 
-        rank, suit, score = best.rank, best.suit, best.score / 2
-        if score < self.min_score:
-            fallback = rank_from_pips(card) or rank_from_pips(
-                cv2.rotate(card, cv2.ROTATE_180)
-            )
-            if fallback is not None:
-                rank = fallback
-
+        score = (rank_score + suit_score) / 2
+        if rank_score < 0.24 or suit_score < 0.60 or score < self.min_score:
+            return Card(UNKNOWN, UNKNOWN, score)
         return Card(rank, suit, score)
 
 
@@ -436,7 +457,7 @@ if __name__ == '__main__':
     detector = CardDetector()
 
     frame = cv2.imread('images/test_table_01.jpg')
-    zones = zone_extractor.extract(zone_extractor.findTable(frame))
+    zones = zone_extractor.extract_cards(zone_extractor.findTable(frame))["cards"]
 
     for zone_name, cards in detector.detect_zones(zones).items():
         opis = ', '.join(str(card) for card in cards) if cards else '-'
