@@ -24,6 +24,7 @@ def draw_panel(draw, x, y, width, height, color=PANEL, opacity=0.86, radius=12):
     top = y * RENDER_SCALE
     right = (x + width) * RENDER_SCALE - 1
     bottom = (y + height) * RENDER_SCALE - 1
+    # Czwarta wartość RGBA określa krycie. Przy 0.86 przez panel widać 14% tła.
     fill = (*color, round(opacity * 255))
     draw.rounded_rectangle((left, top, right, bottom), radius * RENDER_SCALE, fill)
 
@@ -36,6 +37,7 @@ def get_font(size, bold=False):
 def draw_centered_text(draw, value, center, size, color=TEXT, bold=False):
     x, y = center
     position = (x * RENDER_SCALE, y * RENDER_SCALE)
+    # Przy "ms" współrzędna x wyznacza środek napisu, a y linię, na której stoją litery.
     draw.text(position, str(value), fill=color, font=get_font(size, bold), anchor="ms")
 
 
@@ -56,6 +58,7 @@ def draw_card_label(draw, card, x, y, hidden):
 
     color = PANEL if card else MUTED
     if card and len(label) >= 2:
+        # Zamieniamy tylko ostatnią literę, żeby w karcie 10D zachować obie cyfry.
         suit = label[-1].translate(CARD_SUITS)
         if suit in "♥♦♣♠":
             label = f"{label[:-1]} {suit}"
@@ -64,6 +67,7 @@ def draw_card_label(draw, card, x, y, hidden):
 
 
 def draw_cards(draw, cards, x, y, count, hidden=""):
+    # Na flopie znamy trzy karty, ale od razu rysujemy pięć miejsc, żeby układ się nie przesuwał.
     for i in range(count):
         card = cards[i] if i < len(cards) else None
         card_x = x + i * (CARD_WIDTH + CARD_GAP)
@@ -124,6 +128,7 @@ def draw_message(draw, width, message):
     if not text: return
 
     size = 15
+    # Pillow mierzy tekst na powiększonym obrazie, a szerokość panelu liczymy w pikselach klatki.
     text_width = round(get_font(size).getlength(text) / RENDER_SCALE)
     max_text_width = width // 3 - 2 * PADDING_X
     if text_width > max_text_width:
@@ -158,8 +163,10 @@ def draw_winner(draw, frame_size, name, details=None):
 def draw_overlay(frame, state):
     height, width = frame.shape[:2]
     frame_size = (width, height)
+    # Rysujemy w skali 2×, żeby tekst i zaokrąglenia były gładsze na pełnym ekranie.
     preview_size = (width * RENDER_SCALE, height * RENDER_SCALE)
     preview = cv2.resize(frame, preview_size, interpolation=cv2.INTER_CUBIC)
+    # OpenCV używa kolejności BGR, a Pillow RGB. Po narysowaniu nakładki wracamy do BGR.
     image = Image.fromarray(cv2.cvtColor(preview, cv2.COLOR_BGR2RGB))
     draw = ImageDraw.Draw(image, "RGBA")
 
