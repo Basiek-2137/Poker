@@ -10,11 +10,11 @@ import cv2
 ARCHIVE_DIR = Path("recordings")
 
 
-def parse_source(raw_source: str):
-    cleaned = raw_source.strip()
-    if cleaned.isdigit():
-        return int(cleaned)
-    return cleaned
+def normalize_stream_url(raw_url: str) -> str:
+    url = raw_url.strip()
+    if not url:
+        raise ValueError("Adres URL strumienia Wi-Fi nie moze byc pusty.")
+    return url
 
 
 def analyze_frame(frame, frame_index: int):
@@ -28,7 +28,7 @@ def create_session_dirs():
     session_id = datetime.now().strftime("%Y%m%d_%H%M%S")
     session_dir = ARCHIVE_DIR / session_id
     session_dir.mkdir(parents=True, exist_ok=True)
-    temp_dir = Path(tempfile.mkdtemp(prefix="cam_capture_"))
+    temp_dir = Path(tempfile.mkdtemp(prefix="cam_wifi_"))
     temp_video_path = temp_dir / f"{session_id}.mp4"
     return session_id, session_dir, temp_video_path
 
@@ -70,14 +70,14 @@ def show_archive(archive_dir: Path = ARCHIVE_DIR):
         )
 
 
-def run_capture(source_input: str, step: int = 5):
+def run_capture(raw_url: str, step: int = 5):
     if step < 1:
         raise ValueError("Krok co ktorej klatki musi wynosic co najmniej 1.")
 
-    source = parse_source(source_input)
-    cap = cv2.VideoCapture(source)
+    stream_url = normalize_stream_url(raw_url)
+    cap = cv2.VideoCapture(stream_url)
     if not cap.isOpened():
-        raise RuntimeError(f"Nie udalo sie otworzyc zrodla: {source_input}")
+        raise RuntimeError(f"Nie udalo sie otworzyc strumienia Wi-Fi: {stream_url}")
 
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
@@ -105,7 +105,7 @@ def run_capture(source_input: str, step: int = 5):
                 analyzed_count += 1
                 cv2.imshow("Podglad analizy", processed)
 
-            cv2.imshow("Kamera na zywo", frame)
+            cv2.imshow("Kamera Wi-Fi na zywo", frame)
             key = cv2.waitKey(1) & 0xFF
             if key in (ord("q"), ord("Q"), 27):
                 break
@@ -135,7 +135,7 @@ def run_capture(source_input: str, step: int = 5):
 
     metadata = {
         "session_id": session_id,
-        "source": str(source_input),
+        "stream_url": stream_url,
         "step": step,
         "total_frames": frame_index,
         "analyzed_frames_count": analyzed_count,
@@ -150,7 +150,7 @@ def run_capture(source_input: str, step: int = 5):
 
 
 def main():
-    print("1. Nowe nagranie z kamerki")
+    print("1. Nowe nagranie z kamerki po Wi-Fi")
     print("2. Pokaz archiwum nagran")
     mode = input("Wybierz opcje [1/2]: ").strip()
 
@@ -158,10 +158,10 @@ def main():
         show_archive()
         return
 
-    raw_source = input("Podaj URL strumienia (Wi-Fi) lub numer kamery (np. 0): ").strip()
+    raw_url = input("Podaj URL strumienia z telefonu (Wi-Fi): ").strip()
     raw_step = input("Co ktora klatke analizowac? [domyslnie 5]: ").strip()
     step = int(raw_step) if raw_step.isdigit() else 5
-    run_capture(raw_source, step=step)
+    run_capture(raw_url, step=step)
 
 
 if __name__ == "__main__":
